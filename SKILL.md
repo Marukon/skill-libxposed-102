@@ -15,15 +15,15 @@ description: Comprehensive guide and standard procedure for upgrading Android Xp
 
 | 特性 / 维度 | 传统 Xposed (API 54-93) | 现代 LibXposed (API 102) |
 | :--- | :--- | :--- |
-| **依赖坐标** | `de.robv.android.xposed:api:82` (或 93) | `io.github.libxposed:api:102.0.0` |
+| **依赖坐标** | `de.robv.android.xposed:api:82` (或 93) | Hook 侧：`compileOnly("io.github.libxposed:api:102.0.0")`<br>UI 通信侧：`implementation("io.github.libxposed:service:102.0.0")` |
 | **入口基类/接口** | `IXposedHookLoadPackage`, `IXposedHookZygoteInit` | 继承 `io.github.libxposed.api.XposedModule` |
 | **入口声明** | `assets/xposed_init` | `META-INF/xposed/java_init.list` |
 | **模块属性配置** | `AndroidManifest.xml` 中的 `<meta-data>` | `META-INF/xposed/module.prop` |
 | **作用域声明** | `xposedscope` resource array | `META-INF/xposed/scope.list` |
-| **Hook 编程模型** | `XC_MethodHook` (`before` / `after`) 回调 | 类 OkHttp 的链式拦截器 `Hooker` (`chain.proceed()`) |
+| **Hook 编程模型** | `XC_MethodHook` (`before` / `after`) 回调 | 类 OkHttp 的链式拦截器 `Hooker` (`chain.proceed()`)，支持单 Hook `ExceptionMode.PASSTHROUGH` |
 | **热重载 (Hot Reload)**| 不支持（需重启目标应用甚至系统） | 原生支持（重写 `onHotReloading` / `onHotReloaded`） |
 | **系统服务/Zygote** | `initZygote` 全局注入 | 专用 `onSystemServerStarting`；严格禁用全局 Zygote 注入 |
-| **跨进程配置同步** | 传统 `XSharedPreferences`（Android 7+ 及 SELinux 严格环境失效） | 推荐 `Settings.Global` + `ContentObserver` 实时热同步（零常驻） |
+| **跨进程配置同步** | 传统 `XSharedPreferences`（Android 7+ 及 SELinux 严格环境失效） | **应用级首选**官方 `RemotePreferences`（`XposedService` 写 / `XposedModule` 只读）；`system_server` 场景可选 `Settings.Global` + `ContentObserver` |
 | **特权安全防护** | 隐式跟随调用方身份，高版本易报 Permission Denial | 显式使用 `Binder.clearCallingIdentity()` 恢复系统最高特权 |
 | **混淆/R8 支持** | 需严格保留 Hook 方法名与类名 | 原生支持 R8 混淆，声明适配规则即可 |
 
@@ -34,28 +34,53 @@ description: Comprehensive guide and standard procedure for upgrading Android Xp
 ### 第一步：构建与依赖迁移 (`build.gradle`)
 
 1. **更新依赖项**：
-   在模块的 `build.gradle`（如 `app/build.gradle`）中替换依赖：
-   ```groovy
+   在模块的 `build.gradle`（如 `app/build.gradle.kts`）中替换依赖：
+   ```kotlin
    dependencies {
-       // 移除: compileOnly 'de.robv.android.xposed:api:82'
-       // 引入现代 LibXposed 102 API
-       compileOnly 'io.github.libxposed:api:102.0.0'
-       compileOnly 'androidx.annotation:annotation:1.5.0'
+       // 移除: compileOnly("de.robv.android.xposed:api:82")
+       // Hook 侧 API（必须使用 compileOnly，运行时仅由框架在被注入进程提供）
+       compileOnly("io.github.libxposed:api:102.0.0")
+       // 模块 UI 侧服务通信库（需要 RemotePreferences / 作用域申请 / 激活检测时加入，使用 implementation 打包进 APK）
+       implementation("io.github.libxposed:service:102.0.0")
+       compileOnly("androidx.annotation:annotation:1.5.0")
    }
    ```
 
-2. **Java / Kotlin 编译兼容性**：
-   ```groovy
+   > [!CAUTION]
+   > **致命防坑：严禁在模块 UI 进程中直接引用任何 `io.github.libxposed.api.*` 相关类！**
+   > - `libxposed:api` 是 `compileOnly` 依赖，不会被打包进模块 APK，仅在目标宿主进程被框架注入时才存在于 ClassLoader 中。
+   > - 模块自身的 `MainActivity`、`Application`、`ContentProvider` 等组件运行在普通应用进程里。**哪怕只是在 `MainActivity` 中引用了 `MainHook.Companion` 的常量，或引用了构造参数持有 `XposedModule` 的类（如 `HookHelper.Mode`）**，ART 在类加载/校验阶段仍可能触发对 `Lio/github/libxposed/api/XposedModule;` 的解析，导致模块一打开就立即 `NoClassDefFoundError` 闪退！
+   > - **正确做法**：将 UI 与 Hook 共用的配置键名、枚举、纯 `SharedPreferences` 解析逻辑抽离到独立的纯 Kotlin/Android 类（如 `ModuleConfig.kt`），保证该类**零导入** `io.github.libxposed.api.*`。
+
+2. **`compileSdk ≥ 37` 硬性要求与 AGP / Java 17 编译兼容性**：
+
+   > [!IMPORTANT]
+   > **必坑提醒：引入 `io.github.libxposed:service:102.0.0` 时，`compileSdk` 必须 `≥ 37`！**
+   > - `io.github.libxposed:service:102.0.0` 发布的 AAR 元数据（`minCompileSdk`）硬性要求宿主模块 **`compileSdk ≥ 37`**；若仍停留在 `compileSdk = 34/35/36`，Gradle 会在 `checkDebugAarMetadata` / `checkReleaseAarMetadata` 阶段直接报错中断构建。
+   > - **`targetSdk` 不受强制绑定**：可按需保持 `35` 或 `36`（避免过早引入高版本行为变更），只需把 `compileSdk` 升至 `37`。
+   > - **AGP 版本配套**：
+   >   - **推荐**：直接升级到 **AGP 9.1+ / 9.2+**（如 `9.2.1`），原生支持 `compileSdk = 37`（或新版 DSL `compileSdk { version = release(37) { minorApiLevel = 0 } }`），不再需要任何抑制开关。
+   >   - **老工程暂留 AGP 8.x**：AGP 8.13.x 官方测试上限为 `36.1`，需在 `gradle.properties` 中额外加上 `android.suppressUnsupportedCompileSdk=37` 才能通过编译。
+
+   ```kotlin
    android {
+       compileSdk = 37 // 引入 libxposed:service:102.0.0 时必须 ≥ 37
+
+       defaultConfig {
+           minSdk = 30
+           targetSdk = 36 // targetSdk 可独立保持 35/36，无需强制同步到 37
+       }
+
        compileOptions {
-           sourceCompatibility JavaVersion.VERSION_17
-           targetCompatibility JavaVersion.VERSION_17
+           sourceCompatibility = JavaVersion.VERSION_17
+           targetCompatibility = JavaVersion.VERSION_17
        }
-       kotlinOptions {
-           jvmTarget = "17"
-       }
+
+       // 防止多模块或依赖中存在同名 META-INF/xposed/* 元数据时被 AGP 冲突/丢弃
+       packaging.resources.merges += "META-INF/xposed/*"
    }
    ```
+   > 若使用 AGP 8.x 搭配传统 `kotlin-android` 插件，请同时保留 `kotlinOptions { jvmTarget = "17" }`（AGP 9.x 内置 Kotlin 默认跟随 `JavaVersion.VERSION_17`）。
 
 3. **配置 ProGuard / R8 规则 (`proguard-rules.pro`)**：
    ```proguard
@@ -82,32 +107,32 @@ exceptionMode=protective
 - `minApiVersion`: 最低支持的 API 版本，设为 `102`。
 - `targetApiVersion`: 目标 API 版本，设为 `102`。
 - `autoHotReload`: 设为 `true` 表示模块更新安装时自动触发热重载。
-- `exceptionMode`: `protective`（默认保护模式，Hook 抛异常不影响宿主崩溃）或 `passthrough`。
+- `exceptionMode`: `protective`（默认保护模式，Hook 抛异常会被框架捕获并回退执行原方法，避免宿主崩溃；**若某个 Hook 需要主动向宿主抛异常，必须为该 Hook 单独设置 `ExceptionMode.PASSTHROUGH`**，见下文第四步第 3 节）或 `passthrough`。
 
 #### 2. `java_init.list`（入口类声明）
-单行声明模块入口全限定类名：
+单行声明模块入口全限定类名（API 102 热重载仅支持恰好一个 Java 入口类）：
 ```text
-io.github.marukon.imeauto.hook.ImeHookEntry
+io.github.example.module.hook.MainHook
 ```
 
 #### 3. `scope.list`（作用域声明规范）
 每行一个目标包名，声明模块默认需要注入的应用。根据模块类型严格按需声明作用域：
 
 > [!IMPORTANT]
-> **切勿盲目添加 `android` 作用域**：
-> - **应用级 Hook 模块**（绝大多数模块，如针对微信、QQ、浏览器、特定第三方 App 增强）：**仅声明目标应用包名**（如 `com.tencent.mm`、`com.android.chrome`），禁止包含 `android`，避免对整个 Android Framework / System Server 进行无谓注入和潜在系统性能开销。
-> - **系统服务级 Hook 模块**（如修改全局输入法调度、全局窗口策略、系统级服务拦截）：**才需要包含 `android`**（代表 Android Framework / System Server 进程），并配合 `onSystemServerStarting` 执行系统级挂钩。
+> **切勿盲目添加 `system` / `android` 作用域**：
+> - **应用级 Hook 模块**（绝大多数模块，如针对特定第三方 App 增强）：**仅声明目标应用包名**（如 `com.tencent.mm`、`com.android.chrome`），禁止包含 `system` 或 `android`，避免对系统服务进行无谓注入和潜在性能开销。
+> - **系统服务级 Hook 模块**（如修改全局输入法调度、全局窗口策略、系统服务拦截）：在 LibXposed API 102 中，**`system_server` 进程使用专用虚拟作用域 `system`**（配合 `onSystemServerStarting` 执行系统级挂钩）；而 `android` 在 API 102 规范中仅匹配声明了独立进程（如 `:ui`）的系统框架组件，**不再代表 `system_server`**。
 
-示例（普通应用级模块示例，无需包含 android）：
+示例（普通应用级模块示例，无需包含 `system`）：
 ```text
 com.tencent.mm
 com.android.chrome
 com.microsoft.emmx
 ```
 
-示例（系统级服务模块示例，才包含 android）：
+示例（系统级服务模块示例，才包含 `system`）：
 ```text
-android
+system
 ```
 
 ---
@@ -117,21 +142,21 @@ android
 更新模块的 `AndroidManifest.xml`：
 
 #### 1. 基础模块元数据配置
+在纯 LibXposed API 102 规范中，模块名称与描述直接读取 `<application>` 的标准 `android:label` 与 `android:description`，元数据由 `META-INF/xposed/module.prop` 提供；若需兼容旧版管理器展示，可按需保留以下传统 `<meta-data>`：
 ```xml
-<application ...>
-    <!-- 传统元数据保持兼容，关键将 xposedminversion 设为 102 -->
+<application
+    android:label="@string/app_name"
+    android:description="@string/module_description" ...>
+    <!-- 可选：仅用于兼容旧版 Xposed 管理器识别；纯 API 102 以 module.prop 为准 -->
     <meta-data
         android:name="xposedmodule"
         android:value="true" />
     <meta-data
         android:name="xposeddescription"
-        android:value="模块功能描述" />
+        android:value="@string/module_description" />
     <meta-data
         android:name="xposedminversion"
         android:value="102" />
-    <meta-data
-        android:name="xposedscope"
-        android:resource="@array/xposed_scope" />
 </application>
 ```
 
@@ -206,8 +231,9 @@ fun setLauncherIconHidden(context: Context, hide: Boolean) {
 #### 1. 基础入口结构（Kotlin 现代范式）
 
 ```kotlin
-package io.github.marukon.imeauto.hook
+package io.github.example.module.hook
 
+import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
@@ -218,39 +244,36 @@ class MainHook : XposedModule() {
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         super.onModuleLoaded(param)
-        // 进程初始化，支持获取 param.processName 与 param.isSystemServer
+        // 进程初始化，可读取 param.processName 与 param.isSystemServer；不要在此阶段加载目标 App 类
     }
 
     /**
-     * system_server 专属初始化回调
+     * system_server 专属初始化回调（需在 scope.list 中声明 system）
      */
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
         super.onSystemServerStarting(param)
-        SystemHook.init(this, param.classLoader)
+        SystemHook.initOnce(this, param.classLoader)
     }
 
     /**
-     * 目标应用或系统包 ClassLoader 就绪时触发
+     * 目标应用 ClassLoader 就绪时触发（普通应用级 Hook 入口）
      */
     override fun onPackageReady(param: PackageReadyParam) {
         super.onPackageReady(param)
+        if (param.packageName == "system" || param.packageName == "android") return
 
-        // 挂钩系统框架层
-        if (param.packageName == "android" || param.packageName == "system") {
-            SystemHook.init(this, param.classLoader)
-            return
-        }
-
-        // 模块自身激活自检测（Self-Hooking）
-        if (param.packageName == "io.github.marukon.imeauto") {
+        // 可选：未接入 libxposed:service 时，可用 Self-Hooking 做激活自检测
+        // （若已接入 libxposed:service，直接通过 XposedServiceHelper.onServiceBind 判定激活状态即可）
+        if (param.packageName == "io.github.example.module") {
             try {
-                val clazz = Class.forName("io.github.marukon.imeauto.data.ConfigManager", false, param.classLoader)
+                val clazz = Class.forName("io.github.example.module.ConfigManager", false, param.classLoader)
                 val method = clazz.getDeclaredMethod("isModuleActive")
                 hook(method)
                     .setPriority(XposedInterface.PRIORITY_HIGHEST)
                     .intercept { true }
             } catch (t: Throwable) {
-                log(android.util.Log.ERROR, "MainHook", t)
+                // XposedModule.log 签名: log(priority, tag, msg, throwable)
+                log(Log.ERROR, "MainHook", "Self-hook failed", t)
             }
         }
     }
@@ -269,10 +292,180 @@ class MainHook : XposedModule() {
 | **获取 this 实例** | `param.thisObject` | `chain.thisObject` |
 | **Hook 构造函数** | `findAndHookConstructor(...)` | `val ctor = ...`<br>`hook(ctor).intercept { chain -> ... }` |
 | **设置执行优先级** | `XposedBridge.hookMethod(..., priority)` | `hook(m).setPriority(XposedInterface.PRIORITY_HIGHEST)` |
+| **主动向宿主抛异常** | `param.setThrowable(ex)` | **必须单 Hook 开启透传**：<br>`hook(m).setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept { throw ex }` |
+
+> [!NOTE]
+> **API 102 三条常见硬约束**：
+> 1. **返回值类型必须严格匹配**：回调返回值类型需与被 Hook 方法一致（`void` 方法返回 `null` / `Unit`），否则抛 `ClassCastException`（在 `protective` 模式下会被静默吞掉并回退原方法）。
+> 2. **无资源 Hook / 无字段 Hook**：API 102 不提供 `XResources` 与字段 Hook；资源改写需 Hook 取色/加载链路，字段修改需在方法拦截中结合反射完成。
+> 3. **抽象/接口方法不可直接 Hook**：必须定位到具体实现类的方法，且私有方法反射前需先 `isAccessible = true`。
+
+#### 3. 异常透传防坑：`exceptionMode=protective` 吞异常陷阱
+
+> [!CAUTION]
+> **致命防坑：`protective` 模式下，Hook 回调里主动 `throw` 的任何异常都会被框架当成“模块自身崩溃”直接吞掉并记日志，随后回退去执行原方法！**
+> - `module.prop` 默认配置为 `exceptionMode=protective`。在此模式下，拦截器中主动抛出的异常（如拦截 `getPackageInfo` / `getApplicationInfo` / `getServiceInfo` / `createPackageContext` 抛出 `PackageManager.NameNotFoundException`，或主动抛出 `SecurityException` / `IOException`）**不会送达调用方**，而是被写入 `/data/adb/lspd/log/modules_*.log` 并直接执行原方法返回真实结果。
+> - **典型症状**：模块自身的拦截计数在涨、日志明明命中了，但宿主依然拿到原方法的真实返回值并继续走后续逻辑。
+
+**标准解法**：
+1. **`module.prop` 保持全局 `exceptionMode=protective`**，保证其余普通 Hook 依然拥有防崩兜底保护。
+2. **仅对需要主动抛异常给宿主的 Hook 单独设置 `.setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)`**。
+3. **防御性包裹**：在 `PASSTHROUGH` 回调内，将取参、日志、统计计数等辅助逻辑全部用 `runCatching { ... }` 包裹，确保**只有预期抛出的异常**（及 `chain.proceed()` 原方法自身的异常）会透传给调用方，杜绝意外 NPE 导致宿主崩溃。
+
+```kotlin
+hook(method)
+    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+    .intercept { chain ->
+        val targetPkg = runCatching { chain.getArg(0) as? String }.getOrNull()
+        if (targetPkg != null && targetPkg in hiddenPackages) {
+            runCatching { recordIntercept("pkgInfo", targetPkg) }
+            // 仅此处预期的 NameNotFoundException 会透传给宿主调用方
+            throw PackageManager.NameNotFoundException("Hidden: $targetPkg")
+        }
+        chain.proceed()
+    }
+```
+
+> [!TIP]
+> **排障口诀**：一旦发现“Hook 命中了但行为像没拦住”，第一时间检查 `/data/adb/lspd/log/modules_*.log`——若日志里持续刷出主动 `throw` 的异常或 `ClassCastException`，即是 `protective` 吞异常回退原方法或返回值类型不匹配所致。
 
 ---
 
-## 三、系统服务级 Hook（SystemServer Hooking）与特权防御
+## 三、官方跨进程配置与框架通信（`RemotePreferences` & `XposedService`）
+
+LibXposed API 102 官方内置了 **`RemotePreferences`**（基于 `io.github.libxposed:service:102.0.0` + 框架 Binder 通道），由 LSPosed / Vector 守护进程统一托管模块配置，**无需 `WRITE_SECURE_SETTINGS`、无需勾选 `system` 作用域、无需 Root 权限读写文件、不受 SELinux 与 Android 11+ 分区沙箱限制**，是**应用级模块的首选标准跨进程配置方案**。
+
+### 1. 跨进程配置方案选型对照
+
+| 方案 | 适用场景 | 权限 / 作用域要求 | 优缺点 |
+| :--- | :--- | :--- | :--- |
+| **`RemotePreferences`（官方首选）** | 绝大多数**应用级 Hook 模块**，以及支持 `PROP_CAP_REMOTE` 的现代 API 102 框架 | 仅需 `implementation("io.github.libxposed:service:102.0.0")`，**无需 `system` 作用域或特殊权限** | 标准 `SharedPreferences` API、按模块包名沙箱隔离、UI 未打开过也能读默认值；Hook 侧**只读** |
+| **`Settings.Global` + `ContentObserver`** | **`system_server` 级 Hook 模块**，或需兼容不支持 `RemotePreferences` 的嵌入式框架 | 写入端需 `WRITE_SECURE_SETTINGS`（ADB 授权或 Root） | 零常驻、支持 `system_server` 秒级热回调；配置全局可见，不适合存敏感数据 |
+
+### 2. 三层架构模板（彻底杜绝 `NoClassDefFoundError`）
+
+#### (1) 共享纯配置层（零 `libxposed.api` 依赖，UI 与 Hook 共用）
+```kotlin
+package io.github.example.module
+
+import android.content.SharedPreferences
+
+object ModuleConfig {
+    const val PREF_GROUP = "module_config"
+    const val KEY_ENABLED = "feature_enabled"
+    const val KEY_TARGET_PACKAGES = "target_packages"
+
+    fun isEnabled(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(KEY_ENABLED, true)
+
+    fun readTargets(prefs: SharedPreferences): Set<String> =
+        prefs.getStringSet(KEY_TARGET_PACKAGES, emptySet())
+            ?.toCollection(LinkedHashSet())
+            .orEmpty()
+}
+```
+
+#### (2) 模块 UI 侧（读写 `RemotePreferences` + 查询/申请作用域）
+在 `MainActivity` 中通过 `XposedServiceHelper.registerListener` 绑定框架服务，调用 `service.getRemotePreferences(group)` 获取**可读写**的 `SharedPreferences`：
+```kotlin
+import io.github.libxposed.service.XposedService
+import io.github.libxposed.service.XposedServiceHelper
+
+class MainActivity : AppCompatActivity() {
+
+    @Volatile
+    private var xposedService: XposedService? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
+            override fun onServiceBind(service: XposedService) {
+                xposedService = service
+                val prefs = runCatching {
+                    service.getRemotePreferences(ModuleConfig.PREF_GROUP)
+                }.getOrNull()
+                val enabled = prefs?.let(ModuleConfig::isEnabled) ?: true
+                val targets = prefs?.let(ModuleConfig::readTargets).orEmpty()
+                val currentScope = runCatching { service.scope }.getOrDefault(emptyList())
+
+                // 注意：onServiceBind 可能在 Binder 线程回调，更新 UI 必须切回主线程
+                runOnUiThread {
+                    renderUi(service.apiVersion, enabled, targets, currentScope)
+                }
+            }
+
+            override fun onServiceDied(service: XposedService) {
+                xposedService = null
+                runOnUiThread { showDisconnectedState() }
+            }
+        })
+    }
+
+    private fun saveTargets(nextTargets: Set<String>): Boolean {
+        val service = xposedService ?: return false
+        return runCatching {
+            service.getRemotePreferences(ModuleConfig.PREF_GROUP)
+                .edit()
+                // 写入 StringSet 必须传入新的 HashSet 副本，避免 SharedPreferences 内部引用比较漏写
+                .putStringSet(ModuleConfig.KEY_TARGET_PACKAGES, HashSet(nextTargets))
+                .putBoolean(ModuleConfig.KEY_ENABLED, nextTargets.isNotEmpty())
+                .apply()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun requestMissingScope(missingPackages: List<String>) {
+        val service = xposedService ?: return
+        service.requestScope(missingPackages, object : XposedService.OnScopeEventListener {
+            override fun onScopeRequestApproved(approved: MutableList<String>) {
+                runOnUiThread { refreshScopeStatus(service) }
+            }
+
+            override fun onScopeRequestFailed(message: String) {
+                runOnUiThread { showScopeError(message) }
+            }
+        })
+    }
+}
+```
+
+#### (3) Hook 侧（`XposedModule` 只读 + 异常兜底）
+在 `XposedModule` 子类的 `onPackageReady()`（或 `onPackageLoaded()`）中直接调用 `getRemotePreferences(group)` 读取配置：
+```kotlin
+class MainHook : XposedModule() {
+
+    private fun readConfigSafely(): Set<String> = runCatching {
+        val prefs = getRemotePreferences(ModuleConfig.PREF_GROUP)
+        ModuleConfig.readTargets(prefs)
+    }.onFailure {
+        // 兼容无 PROP_CAP_REMOTE 的嵌入式框架（可能抛 UnsupportedOperationException）
+        log(Log.WARN, "MainHook", "RemotePreferences unavailable, fallback to defaults", it)
+    }.getOrDefault(emptySet())
+
+    override fun onPackageReady(param: PackageReadyParam) {
+        super.onPackageReady(param)
+        val targets = readConfigSafely()
+        // 如需运行时热响应配置变更，可对 prefs 注册 OnSharedPreferenceChangeListener
+        // getRemotePreferences(ModuleConfig.PREF_GROUP).registerOnSharedPreferenceChangeListener { p, key -> ... }
+    }
+}
+```
+
+### 3. `RemotePreferences` 必知避坑清单
+
+1. **Hook 侧严格只读**：`XposedModule.getRemotePreferences()` 返回的 `SharedPreferences` 仅允许读取，调用 `.edit()` 会抛出 `UnsupportedOperationException`。若需将 Hook 运行态回传给模块 UI（如诊断报告），请使用 `ContentProvider.call()` 或显式 `BroadcastReceiver`（注意目标模块 App 处于 stopped 状态时静态广播无法送达，优先用已导出的 `ContentProvider` 或动态 Ping 广播）。
+2. **`onServiceBind` / `onServiceDied` 线程安全**：`XposedServiceHelper` 的回调运行在 Binder 线程，任何 UI 操作必须切回 `runOnUiThread`。
+3. **`putStringSet` 必须传新副本**：遵循 Android `SharedPreferences` 契约，写入集合时始终使用 `HashSet(next)`，切勿直接传入并继续修改同一个 `MutableSet` 实例。
+4. **冷启动配置 vs 热更新**：
+   - 若 Hook 逻辑在每次方法拦截时动态读取配置，可在 Hook 侧通过 `registerOnSharedPreferenceChangeListener` 实时刷新内存缓存；
+   - 若配置决定了在 `onPackageReady()` 阶段**是否安装某些 Hook**，修改配置后对**已运行的宿主进程不会自动生效**，需在模块 UI 中明确提示用户“强行停止并重启目标应用”（或通过检测运行态回执中的配置签名自动提示“配置已变更，待重启生效”）。
+5. **始终用 `runCatching` 兜底**：当运行在低于 API 102 或未声明 `PROP_CAP_REMOTE` 的精简/嵌入式框架时，`getRemotePreferences()` 会抛出 `UnsupportedOperationException`，用 `runCatching` 回退到内置默认值可确保模块优雅降级。
+6. **服务绑定是异步且单监听槽的**：`XposedService` 通过 AAR 自动合并的 `XposedProvider` 异步完成绑定，打开设置页瞬间 `xposedService` 可能短暂为 `null`，务必依赖 `onServiceBind` 回调刷新 UI（不要只在 `onCreate`/`onResume` 同步读一次）。若模块有多个页面需要访问服务，应在 `Application` 中统一注册一次 `XposedServiceHelper.registerListener()` 再向各页面分发，避免多个 Activity 互相覆盖监听。
+
+---
+
+## 四、系统服务级 Hook（SystemServer Hooking）与特权防御
 
 ### 1. 系统 Context 安全获取与延迟初始化
 在 `system_server` 中，无法直接使用普通 `ApplicationContext`。通过双重保底机制安全获取系统 Context：
@@ -318,9 +511,9 @@ try {
 }
 ```
 
-### 3. 现代零常驻跨进程配置热同步（Settings.Global + ContentObserver）
-针对 Android 7+ 及 SELinux 严格模式下传统 `XSharedPreferences` 失效的问题：
-- **控制台 App 端**：将配置序列化为 JSON 字符串，直接写入 `Settings.Global`：
+### 3. `system_server` 场景备选配置热同步（`Settings.Global` + `ContentObserver`）
+对于作用域为 `system`、直接在 `system_server` 中运行的系统级模块（普通应用级模块优先使用上文第三节的官方 `RemotePreferences`），可采用 `Settings.Global` + `ContentObserver` 实现秒级热同步：
+- **控制台 App 端**：将配置序列化为 JSON 字符串，直接写入 `Settings.Global`（需 `WRITE_SECURE_SETTINGS`）：
   ```kotlin
   Settings.Global.putString(context.contentResolver, "module_config_key", jsonString)
   ```
@@ -337,7 +530,7 @@ try {
 
 ---
 
-## 四、轻量级反射增强工具模板（替代废弃的 XposedHelpers）
+## 五、轻量级反射增强工具模板（替代废弃的 XposedHelpers）
 
 由于 LibXposed 102 不再捆绑 `XposedHelpers`，且引入旧版 jar 会污染类路径，推荐在项目中维护独立的轻量反射工具类：
 
@@ -367,7 +560,7 @@ object ReflectionUtils {
 
 ---
 
-## 五、高频 Hook 场景与性能深度优化模式
+## 六、高频 Hook 场景与性能深度优化模式
 
 ### 针对高频调用（如 `isEnabled`、`View` 绘制、触摸派发）的黄金优化法则：
 
@@ -439,11 +632,11 @@ private static final class Api34StackWalker {
 
 ---
 
-## 六、CI/CD 与 LSPosed 官方模块仓库集成规范
+## 七、CI/CD 与 LSPosed 官方模块仓库集成规范
 
 ### 1. 官方仓库命名与发版契约
 - 仓库组织：`https://github.com/Xposed-Modules-Repo/<package_name>`
-- 包名与仓库名必须严格一致（例如 `io.github.marukon.imeauto`）。
+- 包名与仓库名必须严格一致（例如 `io.github.example.module`）。
 - Release 标签推荐使用 `vX.Y.Z` 规范，附带已签名的 `app-release.apk`。
 
 ### 2. GitHub Actions 自动化关键防坑实践

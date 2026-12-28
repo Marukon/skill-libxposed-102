@@ -14,11 +14,13 @@
 
 ## 📦 技能能力一览
 
-- **自动依赖迁移**：将旧版 `de.robv.android.xposed:api`（54-93）迁移至 `io.github.libxposed:api:102.0.0`，适配 Java 17 与 Android SDK 34+。
+- **自动依赖迁移与类隔离防护**：将旧版 `de.robv.android.xposed:api`（54-93）迁移至 `compileOnly("io.github.libxposed:api:102.0.0")` 与 `implementation("io.github.libxposed:service:102.0.0")`，适配 Java 17、`compileSdk ≥ 37` 与 AGP 8.x/9.x，并明确 UI 与 Hook 的类隔离规范以杜绝 `NoClassDefFoundError` 闪退。
 - **现代元数据生成**：规范化生成 `META-INF/xposed/` 目录下的 `module.prop`、`java_init.list` 与 `scope.list`。
+- **官方 `RemotePreferences` 跨进程配置**：内置基于 `XposedService` / `XposedModule` 的 API 102 标准配置同步模板（免特殊权限、沙箱隔离、动态监听与降级兜底），并给出与 `Settings.Global` 方案的选型对照。
+- **异常透传实战防坑**：详解 `exceptionMode=protective` 吞异常陷阱与单 Hook `ExceptionMode.PASSTHROUGH` + `runCatching` 防御性写法，避免模拟 `NameNotFoundException` 等异常时被框架吞掉回退。
 - **系统服务级 Hook**：提供 `system_server` 专用入口 (`onSystemServerStarting`)、系统 Context 双重安全捕获与延迟初始化范式。
 - **跨进程特权隔离防护**：提供针对 Android 14/15/16（包括 ColorOS 16 / HyperOS 等定制 ROM）下的 `Binder.clearCallingIdentity` 特权提升范式，根除系统级 Hook 常见权限拒绝异常（`Permission Denial`）。
-- **零常驻配置热同步**：提供基于 `Settings.Global` 配合 `ContentObserver` 的免常驻、零功耗、抗杀后台的无感实时热重载方案，彻底替代在现代 Android 下失效的 `XSharedPreferences`。
+- **零常驻配置热同步**：针对 `system_server` 场景保留基于 `Settings.Global` 配合 `ContentObserver` 的免常驻、零功耗、抗杀后台实时热重载方案。
 - **模块状态自检测 (Self-Hooking)**：在模块加载生命周期中精准识别自身应用，通过优先级 Hook 实现优雅的模块激活状态自检测。
 - **Hook 模型重构 & 反射工具库**：将老旧反射及 `XC_MethodHook` 改写为现代链式拦截器（`Hooker` / `Chain`），并提供轻量零依赖的反射辅助类（替代已废弃的 `XposedHelpers`）。
 - **性能深度优化**：针对 `isEnabled`、视图绘制等系统高频调用，自动注入优化模板（Android 14+ `StackWalker` 惰性遍历、底层零开销直通嗅探与动态栈帧定位），彻底杜绝 GC 卡顿掉帧。
