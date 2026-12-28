@@ -1,17 +1,17 @@
 ---
 name: upgrade-libxposed-102
-description: Comprehensive guide and standard procedure for upgrading Android Xposed modules from legacy XposedBridge API (54-93) to modern LibXposed API 102 (LSPosed 1.9.3+ / Modern Xposed Module API). Use whenever the user asks to upgrade an Xposed module to API 102 or Modern Xposed API.
+description: Comprehensive guide and standard procedure for developing new Android Xposed/LSPosed modules from scratch with modern LibXposed API 102 and upgrading legacy XposedBridge API (54-93) modules to API 102 (LSPosed 1.9.3+ / Vector / Modern Xposed Module API). Use whenever the user asks to create, build, scaffold, write, debug, or upgrade an Xposed/LSPosed module targeting LibXposed API 102.
 ---
 
-# Xposed 模块升级至 LibXposed API 102 完全指南
+# LibXposed API 102 模块开发与升级完全指南
 
-本文档总结了将传统 Xposed 模块（基于 XposedBridge API 54-93）升级至现代 **LibXposed API 102**（适用于 LSPosed 1.9.3+、Vector 等现代框架）的标准流程、代码范式、系统服务挂钩、跨进程通信、元数据规范与性能优化策略。
+本文档适用于 **从零开发全新的 LibXposed API 102 模块** 以及 **将传统 Xposed 模块（XposedBridge API 54–93）升级至现代 LibXposed API 102**（LSPosed 1.9.3+、Vector 等现代框架），覆盖工程脚手架、元数据规范、Hook 编程模型、`RemotePreferences` 跨进程配置、系统服务挂钩、避坑指南与 CI/CD 分发。
 
-后续对任何其他模块执行升级指示时，可直接参照本规范执行。
+> **快速路由**：从零开发新模块可直接从 **第二节** 开始按四步搭好骨架；旧模块迁移先对照 **第一节** 核心差异再执行四步法。
 
 ---
 
-## 一、核心变更对比
+## 一、新旧 API 核心变更对照（旧模块升级必读）
 
 | 特性 / 维度 | 传统 Xposed (API 54-93) | 现代 LibXposed (API 102) |
 | :--- | :--- | :--- |
@@ -29,15 +29,42 @@ description: Comprehensive guide and standard procedure for upgrading Android Xp
 
 ---
 
-## 二、标准迁移四步法
+## 二、标准开发与迁移四步法（新建 & 升级通用）
 
-### 第一步：构建与依赖迁移 (`build.gradle`)
+### 第一步：工程骨架、仓库与依赖配置 (`settings.gradle.kts` / `build.gradle.kts`)
 
-1. **更新依赖项**：
-   在模块的 `build.gradle`（如 `app/build.gradle.kts`）中替换依赖：
+0. **从零新建模块的推荐目录结构与仓库配置**：
+   - 推荐三层清晰分层，天然避免 UI 进程误碰 `compileOnly` 的 `libxposed.api`：
+     ```text
+     app/
+     ├── build.gradle.kts
+     ├── proguard-rules.pro
+     └── src/main/
+         ├── AndroidManifest.xml
+         ├── java/io/github/example/module/
+         │   ├── ModuleConfig.kt      # 共享纯配置层（零 libxposed.api 导入，UI 与 Hook 共用）
+         │   ├── hook/MainHook.kt     # XposedModule 入口与 Hook 实现（仅宿主进程加载）
+         │   └── ui/MainActivity.kt   # 模块设置页（仅用 libxposed:service，不碰 libxposed.api）
+         └── resources/META-INF/xposed/
+             ├── module.prop
+             ├── java_init.list
+             └── scope.list
+     ```
+   - `settings.gradle.kts` 中只需 `google()` 与 `mavenCentral()`（`io.github.libxposed:api` 与 `service` 均发布在 Maven Central，**新建纯 102 模块无需再配置旧版 `api.xposed.info` 仓库**）：
+     ```kotlin
+     dependencyResolutionManagement {
+         repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+         repositories {
+             google()
+             mavenCentral()
+         }
+     }
+     ```
+
+1. **配置依赖项 (`app/build.gradle.kts`)**：
    ```kotlin
    dependencies {
-       // 移除: compileOnly("de.robv.android.xposed:api:82")
+       // 旧模块迁移需移除: compileOnly("de.robv.android.xposed:api:82")
        // Hook 侧 API（必须使用 compileOnly，运行时仅由框架在被注入进程提供）
        compileOnly("io.github.libxposed:api:102.0.0")
        // 模块 UI 侧服务通信库（需要 RemotePreferences / 作用域申请 / 激活检测时加入，使用 implementation 打包进 APK）
@@ -139,10 +166,11 @@ system
 
 ### 第三步：清单文件配置 (`AndroidManifest.xml`) 与 隐藏桌面图标规范
 
-更新模块的 `AndroidManifest.xml`：
+配置模块的 `AndroidManifest.xml`：
 
 #### 1. 基础模块元数据配置
-在纯 LibXposed API 102 规范中，模块名称与描述直接读取 `<application>` 的标准 `android:label` 与 `android:description`，元数据由 `META-INF/xposed/module.prop` 提供；若需兼容旧版管理器展示，可按需保留以下传统 `<meta-data>`：
+- **从零新建纯 API 102 模块**：无需任何传统 `xposed*` `<meta-data>`，只需在 `<application>` 上配置标准 `android:label` 与 `android:description`，其余元数据完全由 `META-INF/xposed/module.prop` 提供。
+- **旧模块升级 / 需兼容旧版管理器展示**：可按需保留以下可选 `<meta-data>`：
 ```xml
 <application
     android:label="@string/app_name"
@@ -226,7 +254,7 @@ fun setLauncherIconHidden(context: Context, hide: Boolean) {
 
 ---
 
-### 第四步：Hook 逻辑重构 (`XposedModule`)
+### 第四步：Hook 逻辑编写与重构 (`XposedModule`)
 
 #### 1. 基础入口结构（Kotlin 现代范式）
 
