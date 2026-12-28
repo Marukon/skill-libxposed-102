@@ -662,27 +662,70 @@ private static final class Api34StackWalker {
 
 ## 七、CI/CD 与 LSPosed 官方模块仓库集成规范
 
-### 1. 官方仓库命名与发版契约
-- 仓库组织：`https://github.com/Xposed-Modules-Repo/<package_name>`
-- 包名与仓库名必须严格一致（例如 `io.github.example.module`）。
-- Release 标签推荐使用 `vX.Y.Z` 规范，附带已签名的 `app-release.apk`。
+### 1. 官方仓库提交与包名 (`applicationId`) 强制要求
+向官方模块仓库（`https://github.com/Xposed-Modules-Repo/submission`）提 Issue `[submission] <package_name>` 申请收录前，包名必须满足以下全部校验规则（否则会被 `XposedBot` 直接拒收）：
 
-### 2. GitHub Actions 自动化关键防坑实践
+- **结构与字符规范**：
+  - 至少 **3 段**（如 `io.github.<username>.<module>`），每段仅允许字母、数字、下划线且**不能以数字开头**（正则 `^[a-zA-Z_][a-zA-Z_0-9]*$`）。
+  - 任意一段均**不能为 `example`**。
+  - **禁用前缀黑名单**：`com.android`、`com.google`、`org.lsposed`、`io.github.lsposed`、`com.xiaomi`、`com.chrome`。
+- **所有权二选一校验**：
+  - **无自有域名（推荐）**：使用 `io.github.<github_username>.<module>`（个人或已公开成员关系的 GitHub 组织名）。若 GitHub 用户名包含连字符 `-`，包名中**必须将 `-` 替换为 `_`**（例如 `foo-bar` → `io.github.foo_bar.myapp`）。
+  - **自有域名**：使用自己实际拥有的反向域名（包名中的 `_` 对应域名中的 `-`），并在该**根域名**添加 DNS TXT 记录：`lsposed-modules-repo-verification=<your_github_username>`。
+- **仓库名与包名严格一致**：审批通过后机器人会创建 `https://github.com/Xposed-Modules-Repo/<package_name>` 并邀请你为 Maintainer。
+
+### 2. 分发仓库元数据文件与上架必备项
+
+> [!IMPORTANT]
+> **官方分发仓 (`Xposed-Modules-Repo/<package_name>`) 只用于发布元数据与 Release APK，不要直接推送整个项目源码**（源码放在个人主仓，通过 `SOURCE_URL` 指向）。
+
+| 项目 / 文件 | 必填 | 格式与作用说明 |
+| :--- | :--- | :--- |
+| **GitHub 仓库 `Description`** | **必填** | **模块的展示名称**。受 Maintainer 权限限制**无法通过 API 修改，必须手动在浏览器网页端设置**；留空将导致模块永不上架 |
+| **GitHub 仓库 `Website`** | 推荐 | 模块支持页 / Issues 反馈链接 |
+| **`README.md`** | **必填** | 模块完整介绍（支持 Markdown） |
+| **`SUMMARY`** | 推荐 | 首页列表页简短摘要，**纯文本，不支持 Markdown**（文件名全大写无后缀） |
+| **`SCOPE`** | 可选 | 推荐作用域清单，**必须为 JSON 字符串数组**（注意与 APK 内换行分隔的 `META-INF/xposed/scope.list` 格式不同），例：`["com.example.target"]` 或 `["system"]` |
+| **`SOURCE_URL`** | 推荐 | 指向真实源码仓库的**单行 URL**（无多余空行，如 `https://github.com/<user>/<repo>`） |
+| **`ADDITIONAL_AUTHORS`** | 可选 | 额外协作者列表（JSON） |
+| **`HIDE`** | 可选 | 仓库中存在该文件时，临时从官方模块列表中隐藏 |
+
+```text
+# SUMMARY 示例（纯文本）
+Lightweight LibXposed API 102 module for ...
+
+# SCOPE 示例（JSON 数组）
+[
+  "com.example.target"
+]
+
+# SOURCE_URL 示例（单行 URL）
+https://github.com/yourname/your-source-repo
+```
+
+### 3. Release 校验与 Tag 规范
+- **至少发布 1 个带有效 APK 的 Release**：且必须与非空 `Description`、`README.md` 同时满足，模块才会出现在官网与管理器仓库列表中。
+- **Tag 命名规范**：源码主仓常用 `v<versionName>`（如 `v1.0.0`），而 `Xposed-Modules-Repo` 分发仓规范为 **`<versionCode>-<versionName>`**（`versionName` 中空格替换为 `_`，如 `1-1.0.0`）。
+- **机器人自动校验与改 Tag**：创建 Release 时若**同步上传有效 APK**，`XposedBot` 会自动解析 APK 校验 `META-INF/xposed/module.prop`（须含 `minApiVersion=` 与 `targetApiVersion=`）及 `META-INF/xposed/java_init.list`（或 `native_init.list`），校验通过后自动修正 Tag；**若缺失元数据或 APK 无效，Release 会被强制打回 Draft**。
+- **勿只编辑替换附件**：仅修改已有 Release 的 APK 附件不会触发 GitHub Webhook 刷新索引，发新版本请始终创建新 Release 并一次附带签名 APK。
+
+### 4. GitHub Actions 自动化关键防坑实践
+- **PAT 权限要求**：向 `Xposed-Modules-Repo` 组织仓推送元数据或发布 Release，须使用 **Classic PAT（完整 `repo` 权限）**；Fine-grained PAT 在组织仓常因缺少审批而 403。
 - **跨仓库推送权限陷阱（403 Permission Denied）**：
-  使用 Personal Access Token 向 `Xposed-Modules-Repo` 推送代码或创建 Release 时，`actions/checkout` 会默认持久化当前主仓库内置的 bot 凭证。必须设置 `persist-credentials: false`，并在推送步骤前移除本地的 `.extraheader`：
+  使用 PAT 向 `Xposed-Modules-Repo` 推送时，`actions/checkout` 会默认持久化主仓库内置的 bot 凭证。必须设置 `persist-credentials: false`，并在推送前移除本地 `.extraheader`：
   ```yaml
   - name: Checkout Source
     uses: actions/checkout@v4
     with:
       persist-credentials: false
 
-  - name: Push to Repo
+  - name: Push Metadata to LSPosed Repo
     env:
       LSP_TOKEN: ${{ secrets.LSP_REPO_TOKEN }}
     run: |
       git config --local --unset-all http.https://github.com/.extraheader || true
-      git remote add lsposed "https://${LSP_TOKEN}@github.com/Xposed-Modules-Repo/target-repo.git"
-      git push lsposed main:main --force
+      git remote add lsposed "https://${LSP_TOKEN}@github.com/Xposed-Modules-Repo/<package_name>.git"
+      git push lsposed main:main
   ```
 - **文档修改免跑 CI**：
   在 `ci.yml` 中声明 `paths-ignore: ['**.md', 'art/**', 'docs/**', 'LICENSE', '.gitignore']`，修改 README 或文档资源时跳过昂贵的 Gradle 编译流程。

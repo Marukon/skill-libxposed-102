@@ -25,7 +25,7 @@
 - **模块状态自检测**：支持基于 `XposedServiceHelper.onServiceBind` 的标准连接检测，以及无 `service` 依赖时的 Self-Hooking 激活自检测。
 - **Hook 模型重构 & 反射工具库**：涵盖现代链式拦截器（`Hooker` / `Chain`）写法与常见硬约束，并提供轻量零依赖的反射辅助类（替代已废弃的 `XposedHelpers`）。
 - **性能深度优化**：针对 `isEnabled`、视图绘制等系统高频调用，自动注入优化模板（Android 14+ `StackWalker` 惰性遍历、底层零开销直通嗅探与动态栈帧定位），彻底杜绝 GC 卡顿掉帧。
-- **CI/CD 与官方分发仓库集成**：内置提交至 LSPosed 官方模块仓库（`Xposed-Modules-Repo`）的自动化 Actions 规范，解决跨仓库推送 403 权限覆盖陷阱、JKS 机密管理与文档免跑 CI 策略。
+- **CI/CD 与官方分发仓库集成**：内置提交至 LSPosed 官方模块仓库（`Xposed-Modules-Repo`）的完整契约（包名/域名验证规则、`SUMMARY`/`SCOPE`/`SOURCE_URL`/`README.md` 元数据文件、网页端 `Description` 与 `<versionCode>-<versionName>` Release 校验、Classic PAT 跨仓推送 403 避坑与 JKS 机密清理）。
 
 ---
 
