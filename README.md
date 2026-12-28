@@ -1,4 +1,4 @@
-# Skill: LibXposed API 102 开发与升级指南 (`upgrade-libxposed-102`)
+# Skill: LibXposed API 102 开发与升级指南 (`libxposed-102`)
 
 [![API](https://img.shields.io/badge/LibXposed-API%20102-brightgreen)](https://github.com/libxposed/api)
 [![Target](https://img.shields.io/badge/Target-LSPosed%201.9.3%2B-blue)](https://github.com/LSPosed/LSPosed)
@@ -36,13 +36,13 @@
 #### Windows (PowerShell):
 ```powershell
 # 克隆至 Antigravity / Gemini CLI 全局配置目录
-git clone https://github.com/Marukon/skill-upgrade-libxposed-102.git "$HOME\.gemini\config\skills\upgrade-libxposed-102"
+git clone https://github.com/Marukon/skill-libxposed-102.git "$HOME\.gemini\config\skills\libxposed-102"
 ```
 
 #### Linux / macOS (Bash):
 ```bash
 # 克隆至全局配置目录
-git clone https://github.com/Marukon/skill-upgrade-libxposed-102.git "$HOME/.gemini/config/skills/upgrade-libxposed-102"
+git clone https://github.com/Marukon/skill-libxposed-102.git "$HOME/.gemini/config/skills/libxposed-102"
 ```
 
 ---
@@ -53,7 +53,7 @@ git clone https://github.com/Marukon/skill-upgrade-libxposed-102.git "$HOME/.gem
 
 ```bash
 # 作为 Git 子模块引入到项目 agents 目录
-git submodule add https://github.com/Marukon/skill-upgrade-libxposed-102.git .agents/skills/upgrade-libxposed-102
+git submodule add https://github.com/Marukon/skill-libxposed-102.git .agents/skills/libxposed-102
 ```
 
 ---
@@ -62,7 +62,7 @@ git submodule add https://github.com/Marukon/skill-upgrade-libxposed-102.git .ag
 
 ```bash
 # 安装到通用 agent skills 目录
-mkdir -p .claude/skills && git clone https://github.com/Marukon/skill-upgrade-libxposed-102.git .claude/skills/upgrade-libxposed-102
+mkdir -p .claude/skills && git clone https://github.com/Marukon/skill-libxposed-102.git .claude/skills/libxposed-102
 ```
 
 ---
@@ -83,11 +83,11 @@ mkdir -p .claude/skills && git clone https://github.com/Marukon/skill-upgrade-li
 ## 📂 仓库目录规范
 
 ```text
-skill-upgrade-libxposed-102/
+skill-libxposed-102/
 ├── README.md               # 本项目说明
 ├── SKILL.md                # 根目录放置一份，保证各类 Agent 扫描器均可直接识别
 ├── skills/
-│   └── upgrade-libxposed-102/
+│   └── libxposed-102/
 │       └── SKILL.md        # 标准 Antigravity / Claude 技能目录
 └── LICENSE
 ```

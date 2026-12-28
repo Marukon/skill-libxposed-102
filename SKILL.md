@@ -1,5 +1,5 @@
 ---
-name: upgrade-libxposed-102
+name: libxposed-102
 description: Comprehensive guide and standard procedure for developing new Android Xposed/LSPosed modules from scratch with modern LibXposed API 102 and upgrading legacy XposedBridge API (54-93) modules to API 102 (LSPosed 1.9.3+ / Vector / Modern Xposed Module API). Use whenever the user asks to create, build, scaffold, write, debug, or upgrade an Xposed/LSPosed module targeting LibXposed API 102.
 ---
 
